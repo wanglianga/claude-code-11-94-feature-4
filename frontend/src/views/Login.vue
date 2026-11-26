@@ -30,6 +30,7 @@ const error = ref('')
 const ROLE_NAMES = {
   receiver: '接收员', dismantler: '拆解员', safety: '安全工程师',
   warehouse: '仓库', downstream: '下游买家', admin: '管理员',
+  dispatcher: '运输调度', gate: '门岗', plant: '回收厂',
 }
 const roleName = (r) => ROLE_NAMES[r] || r
 

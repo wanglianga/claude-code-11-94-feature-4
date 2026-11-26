@@ -1,6 +1,8 @@
 """ORM 序列化"""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -142,3 +144,128 @@ def quarantine_out(db: Session, q: models.QuarantineRecord) -> dict:
     return {"id": q.id, "batch_id": q.batch_id, "pack_serial": pack.serial_no if pack else None,
             "scope": q.scope, "reason": q.reason, "released": q.released,
             "release_note": q.release_note, "created_at": _dt(q.created_at)}
+
+
+# ==================== 运输交接链 ====================
+
+def plant_out(db: Session, p: models.RecyclingPlant) -> dict:
+    from .services.transport import capacity_snapshot
+    return {
+        "id": p.id, "code": p.code, "name": p.name,
+        "receive_deadline": p.receive_deadline, "daily_capacity": p.daily_capacity,
+        "travel_minutes": p.travel_minutes, "permitted_zones": p.permitted_zones or [],
+        "status": p.status, "stop_reason": p.stop_reason,
+        "capacity_today": capacity_snapshot(db, p, "当日"),
+        "created_at": _dt(p.created_at),
+    }
+
+
+def vehicle_out(v: models.CarrierVehicle) -> dict:
+    return {
+        "id": v.id, "code": v.code, "plate_no": v.plate_no, "kind": v.kind,
+        "compartment_count": v.compartment_count, "hazmat_capable": v.hazmat_capable,
+        "mixed_load_allowed": v.mixed_load_allowed, "status": v.status,
+        "plate_history": v.plate_history or [],
+    }
+
+
+def driver_out(d: models.CarrierDriver) -> dict:
+    valid = d.hazmat_certified
+    if valid and d.cert_valid_until and d.cert_valid_until <= datetime.now(timezone.utc):
+        valid = False
+    return {
+        "id": d.id, "name": d.name, "license_no": d.license_no,
+        "hazmat_certified": d.hazmat_certified, "hazmat_qualification_valid": valid,
+        "hazmat_cert_no": d.hazmat_cert_no, "cert_valid_until": _dt(d.cert_valid_until),
+    }
+
+
+def appointment_out(db: Session, a: models.TransportAppointment) -> dict:
+    plant = db.get(models.RecyclingPlant, a.plant_id)
+    dispatch = db.scalar(
+        select(models.DispatchOrder).where(models.DispatchOrder.appointment_id == a.id))
+    valid = a.status in ("booked", "arrived") and (plant is None or plant.status != "stopped")
+    return {
+        "id": a.id, "code": a.code,
+        "plant_code": plant.code if plant else None,
+        "plant_name": plant.name if plant else None,
+        "plant_status": plant.status if plant else None,
+        "service_day": a.service_day, "pack_serials": a.pack_serials or [],
+        "pack_count": a.pack_count, "planned_arrival": a.planned_arrival,
+        "status": a.status, "accepted_count": a.accepted_count,
+        "rejected_count": a.rejected_count, "release_reason": a.release_reason,
+        "rebook_from_id": a.rebook_from_id,
+        "dispatch_id": dispatch.id if dispatch else None,
+        "dispatch_code": dispatch.code if dispatch else None,
+        # 承运端据此判断“原预约是否仍有效”
+        "carrier_show_valid": valid,
+        "created_at": _dt(a.created_at), "released_at": _dt(a.released_at),
+    }
+
+
+def dispatch_item_out(i: models.DispatchItem) -> dict:
+    return {
+        "id": i.id, "pack_id": i.pack_id, "pack_serial": i.pack_serial,
+        "compartment_code": i.compartment_code, "seal_no": i.seal_no,
+        "packaging_ok": i.packaging_ok, "packaging_note": i.packaging_note,
+        "eligibility_ok": i.eligibility_ok, "eligibility_reasons": i.eligibility_reasons or [],
+        "item_status": i.item_status, "reject_reason": i.reject_reason,
+        "sealed_at": _dt(i.sealed_at),
+    }
+
+
+def gate_pass_out(g: models.GatePass) -> dict:
+    return {
+        "id": g.id, "code": g.code, "dispatch_id": g.dispatch_id,
+        "plate_snapshot": g.plate_snapshot,
+        "plant_id_snapshot": g.plant_id_snapshot,
+        "plant_status_snapshot": g.plant_status_snapshot,
+        "status": g.status, "invalid_reason": g.invalid_reason,
+        "issued_at": _dt(g.issued_at), "used_at": _dt(g.used_at),
+    }
+
+
+def dispatch_event_out(e: models.DispatchEvent) -> dict:
+    return {"id": e.id, "event_type": e.event_type, "note": e.note,
+            "payload": e.payload or {}, "created_at": _dt(e.created_at)}
+
+
+def dispatch_out(db: Session, d: models.DispatchOrder, detail: bool = True) -> dict:
+    vehicle = db.get(models.CarrierVehicle, d.vehicle_id)
+    driver = db.get(models.CarrierDriver, d.driver_id) if d.driver_id else None
+    plant = db.get(models.RecyclingPlant, d.plant_id)
+    appt = db.get(models.TransportAppointment, d.appointment_id) if d.appointment_id else None
+    latest_pass = db.scalar(
+        select(models.GatePass).where(models.GatePass.dispatch_id == d.id)
+        .order_by(models.GatePass.id.desc()))
+    data = {
+        "id": d.id, "code": d.code, "mode": d.mode, "status": d.status,
+        "appointment_id": d.appointment_id,
+        "appointment_code": appt.code if appt else None,
+        "appointment_status": appt.status if appt else None,
+        "appointment_carrier_valid": appointment_out(db, appt)["carrier_show_valid"] if appt else False,
+        "plant_code": plant.code if plant else None,
+        "plant_name": plant.name if plant else None,
+        "vehicle": vehicle_out(vehicle) if vehicle else None,
+        "driver": driver_out(driver) if driver else None,
+        "depart_time": d.depart_time, "planned_arrival": d.planned_arrival,
+        "current_eta": d.current_eta, "route_zones": d.route_zones or [],
+        "reroute_count": d.reroute_count,
+        "checklist": d.checklist or {}, "checklist_at": _dt(d.checklist_at),
+        "latest_gate_pass": gate_pass_out(latest_pass) if latest_pass else None,
+        "departed_at": _dt(d.departed_at), "created_at": _dt(d.created_at),
+    }
+    if detail:
+        data["items"] = [dispatch_item_out(i) for i in d.items]
+        data["gate_passes"] = [gate_pass_out(g) for g in d.gate_passes]
+        data["events"] = [dispatch_event_out(e) for e in d.events]
+    return data
+
+
+def carrier_notification_out(n: models.CarrierNotification) -> dict:
+    return {
+        "id": n.id, "kind": n.kind, "audience": n.audience,
+        "title": n.title, "message": n.message,
+        "appointment_id": n.appointment_id, "dispatch_id": n.dispatch_id,
+        "read": n.read, "created_at": _dt(n.created_at),
+    }

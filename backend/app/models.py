@@ -335,3 +335,194 @@ class AuditLog(Base):
     entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ==================== 出厂运输交接链（Feature 4） ====================
+
+
+class RecyclingPlant(Base):
+    """目的回收厂：当日收货窗口、接收容量、许可行驶区域、停收状态。"""
+
+    __tablename__ = "recycling_plants"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    receive_deadline: Mapped[str] = mapped_column(String(5), default="14:00")  # 当日停收 HH:MM
+    daily_capacity: Mapped[int] = mapped_column(Integer, default=2)             # 最多接几包
+    travel_minutes: Mapped[int] = mapped_column(Integer, default=20)            # 仓库去程基准分钟
+    permitted_zones: Mapped[list] = mapped_column(JSON, default=list)            # 许可区域/道路
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open|stopped
+    stop_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CarrierDriver(Base):
+    """承运司机：危品运输资质是出车前硬性复核项。"""
+
+    __tablename__ = "carrier_drivers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64))
+    license_no: Mapped[str] = mapped_column(String(64), unique=True)
+    hazmat_certified: Mapped[bool] = mapped_column(Boolean, default=False)
+    hazmat_cert_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cert_valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CarrierVehicle(Base):
+    """承运车辆：合规单舱 / 合规双隔舱 / 普通厢车（普通厢车禁运）。"""
+
+    __tablename__ = "carrier_vehicles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    plate_no: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # single|dual|box
+    compartment_count: Mapped[int] = mapped_column(Integer, default=1)
+    hazmat_capable: Mapped[bool] = mapped_column(Boolean, default=True)
+    mixed_load_allowed: Mapped[bool] = mapped_column(Boolean, default=False)  # 双隔舱合规混运
+    plate_history: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TransportAppointment(Base):
+    """回收厂接收预约：占用接收容量；失效/完成后按规则释放或核销容量。"""
+
+    __tablename__ = "transport_appointments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    plant_id: Mapped[int] = mapped_column(ForeignKey("recycling_plants.id"))
+    service_day: Mapped[str] = mapped_column(String(32), default="当日")
+    pack_serials: Mapped[list] = mapped_column(JSON, default=list)
+    pack_count: Mapped[int] = mapped_column(Integer, default=0)
+    planned_arrival: Mapped[str] = mapped_column(String(5))  # HH:MM
+    status: Mapped[str] = mapped_column(String(16), default="booked", index=True)
+    # booked|arrived|completed|released
+    accepted_count: Mapped[int] = mapped_column(Integer, default=0)
+    rejected_count: Mapped[int] = mapped_column(Integer, default=0)
+    release_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rebook_from_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transport_appointments.id"), nullable=True
+    )
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DispatchOrder(Base):
+    """派车单（一个车次）：绑定预约、车辆、司机、计划时刻、路线与复核结论。"""
+
+    __tablename__ = "dispatch_orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    appointment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transport_appointments.id"), nullable=True, unique=True
+    )
+    plant_id: Mapped[int] = mapped_column(ForeignKey("recycling_plants.id"))
+    vehicle_id: Mapped[int] = mapped_column(ForeignKey("carrier_vehicles.id"))
+    driver_id: Mapped[int | None] = mapped_column(ForeignKey("carrier_drivers.id"), nullable=True)
+    mode: Mapped[str] = mapped_column(String(16), default="single")  # two_single|dual_split 标记
+    depart_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    planned_arrival: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    current_eta: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    route_zones: Mapped[list] = mapped_column(JSON, default=list)
+    reroute_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(24), default="draft", index=True)
+    checklist: Mapped[dict] = mapped_column(JSON, default=dict)
+    checklist_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    items: Mapped[list["DispatchItem"]] = relationship(
+        back_populates="dispatch", cascade="all, delete-orphan"
+    )
+    gate_passes: Mapped[list["GatePass"]] = relationship(
+        back_populates="dispatch", cascade="all, delete-orphan"
+    )
+    events: Mapped[list["DispatchEvent"]] = relationship(
+        back_populates="dispatch", cascade="all, delete-orphan"
+    )
+
+
+class DispatchItem(Base):
+    """包件归属：某包在某车次的哪个隔舱、对应哪枚封签，以及厂方/退回状态。"""
+
+    __tablename__ = "dispatch_items"
+    __table_args__ = (UniqueConstraint("seal_no", name="uq_dispatch_item_seal"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dispatch_id: Mapped[int] = mapped_column(ForeignKey("dispatch_orders.id"), index=True)
+    pack_id: Mapped[int] = mapped_column(ForeignKey("packs.id"), index=True)
+    pack_serial: Mapped[str] = mapped_column(String(64), index=True)
+    compartment_code: Mapped[str] = mapped_column(String(16))  # C1 / C2
+    seal_no: Mapped[str] = mapped_column(String(64))
+    packaging_ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    packaging_note: Mapped[str] = mapped_column(Text, default="")
+    eligibility_ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    eligibility_reasons: Mapped[list] = mapped_column(JSON, default=list)
+    item_status: Mapped[str] = mapped_column(String(24), default="loaded")
+    reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sealed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    sealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    dispatch: Mapped["DispatchOrder"] = relationship(back_populates="items")
+
+
+class GatePass(Base):
+    """门岗放行码：签发给特定车牌+目的厂状态快照；车牌或目的厂状态一变即失效。"""
+
+    __tablename__ = "gate_passes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    dispatch_id: Mapped[int] = mapped_column(ForeignKey("dispatch_orders.id"), index=True)
+    plate_snapshot: Mapped[str] = mapped_column(String(32))
+    plant_id_snapshot: Mapped[int] = mapped_column(ForeignKey("recycling_plants.id"))
+    plant_status_snapshot: Mapped[str] = mapped_column(String(16), default="open")
+    status: Mapped[str] = mapped_column(String(16), default="valid", index=True)  # valid|used|invalid
+    invalid_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    issued_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    dispatch: Mapped["DispatchOrder"] = relationship(back_populates="gate_passes")
+
+
+class DispatchEvent(Base):
+    """在途/交接事件：出厂、道路封闭、改道、事故、到厂、退回等。"""
+
+    __tablename__ = "dispatch_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dispatch_id: Mapped[int] = mapped_column(ForeignKey("dispatch_orders.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String(24))
+    note: Mapped[str] = mapped_column(Text, default="")
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    dispatch: Mapped["DispatchOrder"] = relationship(back_populates="events")
+
+
+class CarrierNotification(Base):
+    """调度/仓库/承运/厂方通知：改约、容量释放、提前停收、换牌、退回再验等。"""
+
+    __tablename__ = "carrier_notifications"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    audience: Mapped[str] = mapped_column(String(16), default="dispatch")  # warehouse|dispatch|carrier|plant
+    title: Mapped[str] = mapped_column(String(128))
+    message: Mapped[str] = mapped_column(Text)
+    appointment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transport_appointments.id"), nullable=True
+    )
+    dispatch_id: Mapped[int | None] = mapped_column(ForeignKey("dispatch_orders.id"), nullable=True)
+    read: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

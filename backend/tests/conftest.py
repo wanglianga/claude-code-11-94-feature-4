@@ -15,8 +15,10 @@ def client():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
-    seed(db)
-    db.close()
+    try:
+        seed(db)
+    finally:
+        db.close()
     with TestClient(app) as c:
         yield c
 
@@ -31,4 +33,7 @@ DISMANTLER2 = "u_dismantler2"
 SAFETY = "u_safety"
 WAREHOUSE = "u_warehouse"
 DOWNSTREAM = "u_downstream"
+DISPATCH = "u_dispatch"
+GATE = "u_gate"
+PLANT = "u_plant"
 ADMIN = "u_admin"

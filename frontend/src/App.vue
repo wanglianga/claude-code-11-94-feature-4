@@ -11,6 +11,7 @@
         <router-link to="/inspection">检测台</router-link>
         <router-link to="/safety">安全审批</router-link>
         <router-link to="/warehouse">仓库/核对</router-link>
+        <router-link to="/transport">运输交接</router-link>
         <router-link to="/downstream">下游签收</router-link>
         <router-link to="/scenario">L-7 场景</router-link>
         <router-link to="/audit">审计日志</router-link>
@@ -31,6 +32,7 @@ import { store } from './api'
 const ROLE_NAMES = {
   receiver: '接收员', dismantler: '拆解员', safety: '安全工程师',
   warehouse: '仓库', downstream: '下游买家', admin: '管理员',
+  dispatcher: '运输调度', gate: '门岗', plant: '回收厂',
 }
 const roleName = (r) => ROLE_NAMES[r] || r
 </script>
